@@ -1,15 +1,16 @@
 # --- Do not remove these libs ---
-from freqtrade.strategy import IStrategy
+from freqtrade.strategy import IStrategy, timeframe_to_minutes
 from typing import Dict, List
 from functools import reduce
 from pandas import DataFrame
 # --------------------------------
 
+from technical.util import resample_to_interval, resampled_merge
 import talib.abstract as ta
 import freqtrade.vendor.qtpylib.indicators as qtpylib
 from typing import Dict, List
 from functools import reduce
-from pandas import DataFrame, DatetimeIndex, merge
+from pandas import DataFrame
 # --------------------------------
 
 import talib.abstract as ta
@@ -40,6 +41,10 @@ class ReinforcedQuickie(IStrategy):
 
     # Optimal timeframe for the strategy
     timeframe = '5m'
+
+    # Longest lookback: 25-period SMA on the 12x resampled timeframe (25 * 12),
+    # plus one resampled candle so a partial first bucket doesn't count.
+    startup_candle_count = 312
 
     # resample factor to establish our general trend. Basically don't buy if a trend is not given
     resample_factor = 12
@@ -175,21 +180,10 @@ class ReinforcedQuickie(IStrategy):
     def resample(self, dataframe, interval, factor):
         # defines the reinforcement logic
         # resampled dataframe to establish if we are in an uptrend, downtrend or sideways trend
-        df = dataframe.copy()
-        df = df.set_index(DatetimeIndex(df['date']))
-        ohlc_dict = {
-            'open': 'first',
-            'high': 'max',
-            'low': 'min',
-            'close': 'last'
-        }
-        df = df.resample(str(int(interval[:-1]) * factor) + 'min',
-                         label="right").agg(ohlc_dict).dropna(how='any')
-        df['resample_sma'] = ta.SMA(df, timeperiod=25, price='close')
-        df = df.drop(columns=['open', 'high', 'low', 'close'])
-        df = df.resample(interval[:-1] + 'min')
-        df = df.interpolate(method='time')
-        df['date'] = df.index
-        df.index = range(len(df))
-        dataframe = merge(dataframe, df, on='date', how='left')
+        tf_res = timeframe_to_minutes(interval) * factor
+        df_res = resample_to_interval(dataframe, tf_res)
+        df_res['sma'] = ta.SMA(df_res, timeperiod=25, price='close')
+        df_res = df_res.drop(columns=['open', 'high', 'low', 'close', 'volume'])
+        dataframe = resampled_merge(dataframe, df_res, fill_na=True)
+        dataframe['resample_sma'] = dataframe[f'resample_{tf_res}_sma']
         return dataframe
